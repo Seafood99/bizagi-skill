@@ -1,0 +1,4 @@
+*.bpm.bak
+*.tmp
+.DS_Store
+Thumbs.db
