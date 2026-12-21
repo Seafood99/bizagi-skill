@@ -12,7 +12,7 @@ Works with any Agent Skills-compatible client: **Command Code**, **Antigravity**
 
 - **Read**: `ascii` renders the diagram as an ASCII flow grouped by pool/lane; `show` lists pools, lanes, nodes, coordinates, flows and message flows.
 - **Review**: `validate` runs structural BPMN checks (missing start/end, orphan nodes, unreachable nodes, gateway branches/labels, dangling sub-processes, message-flow endpoints, nodes outside lanes). The agent then applies a semantic review checklist.
-- **CRUD**: add tasks/start/end/gateways/sub-processes, rename, delete, connect/disconnect flows, move nodes. Every write backs up the previous file to `<file>.bpm.bak` and re-validates the XML before replacing the `.bpm`.
+- **CRUD**: add tasks/start/end/gateways/sub-processes (including inside a sub-process), rename, delete, connect/disconnect sequence flows, create/rename/remove message flows, rename pools/lanes, move nodes (connected flows follow). Every write backs up the previous file to `<file>.bpm.bak` and re-validates the XML before replacing the `.bpm`.
 
 ### Requirements
 
@@ -95,12 +95,17 @@ Try the bundled synthetic fixture (`examples/sample.bpm`) before using your own 
 | `show <file>` | Structure, IDs, coordinates, lanes, docs, message flows |
 | `ascii <file>` | ASCII flow view grouped by pool and lane |
 | `validate <file>` | Structural BPMN lint (exit code 1 when errors exist) |
-| `add <file> --type=task\|start\|end\|gateway\|subprocess --name=... --pool=... [--lane=...] [--x= --y=]` | Create a node (sub-process also creates its `ActivitySet`) |
+| `add <file> --type=task\|start\|end\|gateway\|subprocess --name=... --pool=... [--lane=...] [--subprocess=...] [--x= --y=]` | Create a node (sub-process also creates its `ActivitySet`; `--subprocess` adds inside it) |
 | `rename <file> <node> [--name=...] [--description=...] [--documentation=...]` | Rename / edit docs |
 | `delete <file> <node>` | Delete node and its flows (sub-process removes its `ActivitySet`) |
 | `connect <file> --from=<node> --to=<node> [--label=...] [--condition] [--expression=...]` | Create a sequence flow; gateway source auto-writes condition metadata |
 | `disconnect <file> --from=<node> --to=<node>` | Remove a sequence flow |
-| `move <file> <node> --x=... --y=...` | Move a node (also changes its lane by geometry) |
+| `message-connect <file> --from=<node\|pool> --to=<node\|pool> [--label=...]` | Create a cross-pool/message flow |
+| `message-disconnect <file> --from=<node\|pool> --to=<node\|pool> [--label=...]` | Remove matching message flows |
+| `message-rename <file> <message-flow> --name=...` | Rename a message flow |
+| `rename-pool <file> <pool> --name=...` | Rename a pool and its process |
+| `rename-lane <file> <lane> [--pool=...] --name=...` | Rename a lane |
+| `move <file> <node> --x=... --y=...` | Move a node (changes lane by geometry; updates connected connectors) |
 
 Add `--json` for machine-readable output. `<node>` accepts a full GUID, an 8-character GUID prefix, or a unique node name. See [docs/COMMANDS.md](docs/COMMANDS.md) for the full reference and [docs/MODEL-RULES.md](docs/MODEL-RULES.md) for the `.bpm`/XPDL internals and limitations.
 
@@ -118,10 +123,10 @@ Add `--json` for machine-readable output. `<node>` accepts a full GUID, an 8-cha
 
 ### Limitations
 
-- Creating/editing message flows is not supported yet (existing ones are read and validated).
-- `add` targets the pool's main process; it does not add nodes inside an existing `ActivitySet` (sub-process internals).
-- Pools and lanes cannot be created or renamed yet; nodes can be moved between existing lanes.
-- Coordinates for auto-placed nodes are a simple layout (after the rightmost node in the lane); use `move` to fine-tune.
+- Creating pools and lanes is not supported yet (rename, lane movement, and sub-process contents are supported); create new pools/lanes in Bizagi.
+- Message flow geometry is simplified to a straight two-point connector; Bizagi can re-route it when editing.
+- Auto-placement is a simple flow layout (after the rightmost node; wraps rows when a lane/pool fills up); use `move` to fine-tune.
+- Only exclusive gateways (`Route`) are created by `add`; intermediate/boundary events, collaborators, and advanced loop types are not modeled.
 
 ### Development
 
@@ -150,7 +155,7 @@ Agent Skill untuk **Bizagi Modeler** (`.bpm`): agent bisa membaca, memvalidasi, 
 
 - **Baca**: `ascii` menampilkan alur ASCII per pool/lane; `show` menampilkan struktur, ID, koordinat, lane, flow, message flow.
 - **Review**: `validate` mengecek masalah struktural BPMN (start/end hilang, node yatim/tak terjangkau, cabang gateway tanpa label, sub-process menggantung, endpoint message flow, node di luar lane). Agent lalu menilai semantik dengan checklist di `SKILL.md`.
-- **CRUD**: tambah task/start/end/gateway/sub-process, rename, delete, connect/disconnect flow, move node. Setiap penyimpanan membuat backup `<file>.bpm.bak` dan memvalidasi XML sebelum menimpa `.bpm`.
+- **CRUD**: tambah task/start/end/gateway/sub-process (termasuk di dalam sub-process), rename, delete, connect/disconnect flow, buat/rename/hapus message flow, rename pool/lane, move node (connector flow ikut menyesuaikan). Setiap penyimpanan membuat backup `<file>.bpm.bak` dan memvalidasi XML sebelum menimpa `.bpm`.
 
 ### Kebutuhan
 
@@ -210,10 +215,10 @@ Coba dulu fixture sintetis `examples/sample.bpm` sebelum memakai model asli. Rin
 
 ### Batasan
 
-- Belum mendukung pembuatan/edit message flow (yang sudah ada tetap dibaca dan divalidasi).
-- `add` hanya menambah node di proses utama pool; belum bisa menambah node ke dalam `ActivitySet` (isi sub-process).
-- Belum bisa membuat/rename pool dan lane; node bisa dipindah antar lane yang ada dengan `move`.
-- Koordinat default `add` diletakkan setelah node paling kanan di lane — rapikan dengan `move`.
+- Membuat pool/lane baru belum didukung (rename, pindah node antar lane, dan mengisi sub-process sudah bisa); buat pool/lane baru di Bizagi.
+- Geometri message flow disederhanakan jadi garis dua titik; Bizagi bisa merutekannya ulang saat diedit.
+- Penempatan otomatis memakai layout alur sederhana (setelah node paling kanan; pindah baris jika lane/pool penuh) — rapikan dengan `move`.
+- `add` hanya membuat gateway exclusive (`Route`); event menengah/boundary, collaborator, dan loop lanjutan belum didukung.
 
 ### Pengembangan
 

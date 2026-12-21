@@ -24,6 +24,11 @@ function main(array $argv): int
             'delete' => cmdDelete($args),
             'connect' => cmdConnect($args),
             'disconnect' => cmdDisconnect($args),
+            'message-connect' => cmdMessageConnect($args),
+            'message-disconnect' => cmdMessageDisconnect($args),
+            'message-rename' => cmdMessageRename($args),
+            'rename-pool' => cmdRenamePool($args),
+            'rename-lane' => cmdRenameLane($args),
             'move' => cmdMove($args),
             default => throw new RuntimeException("Perintah tidak dikenal: $cmd. Jalankan 'bizagi.php help'."),
         };
@@ -43,11 +48,16 @@ Pemakaian:
   php bizagi.php show <file> [--json]
   php bizagi.php ascii <file>
   php bizagi.php validate <file> [--json]
-  php bizagi.php add <file> --type=task|start|end|gateway|subprocess --name="..." --pool="..." [--lane="..."] [--x= --y=] [--id=...] [--json]
+  php bizagi.php add <file> --type=task|start|end|gateway|subprocess --name="..." --pool="..." [--lane="..."] [--subprocess="..."] [--x= --y=] [--id=...] [--json]
   php bizagi.php rename <file> <node> [--name="..."] [--description="..."] [--documentation="..."] [--json]
   php bizagi.php delete <file> <node> [--json]
   php bizagi.php connect <file> --from=<node> --to=<node> [--label="..."] [--condition] [--expression="..."] [--id=...] [--json]
   php bizagi.php disconnect <file> --from=<node> --to=<node> [--json]
+  php bizagi.php message-connect <file> --from=<node|pool> --to=<node|pool> [--label="..."] [--id=...] [--json]
+  php bizagi.php message-disconnect <file> --from=<node|pool> --to=<node|pool> [--label="..."] [--json]
+  php bizagi.php message-rename <file> <message-flow> --name="..." [--json]
+  php bizagi.php rename-pool <file> <pool> --name="..." [--json]
+  php bizagi.php rename-lane <file> <lane> [--pool="..."] --name="..." [--json]
   php bizagi.php move <file> <node> --x=<num> --y=<num> [--json]
 
 <file> boleh path langsung, atau nama file di knowledge/bizagi.
@@ -836,6 +846,247 @@ function findActivity(Bpm $b, string $sel): array
     throw new RuntimeException("Node tidak ditemukan: \"$sel\"");
 }
 
+function findEndpoint(Bpm $b, string $sel): array
+{
+    $kind = null;
+    if (stripos($sel, 'pool:') === 0) {
+        $kind = 'pool';
+        $sel = substr($sel, 5);
+    } elseif (stripos($sel, 'node:') === 0 || stripos($sel, 'activity:') === 0) {
+        $kind = 'activity';
+        $sel = substr($sel, strpos($sel, ':') + 1);
+    }
+    $candidates = [];
+    if ($kind !== 'activity') {
+        foreach (getPools($b) as $p) {
+            $candidates[] = ['kind' => 'pool', 'id' => $p['id'], 'name' => $p['name'], 'gfx' => $p['gfx'], 'el' => $p['el']];
+        }
+    }
+    if ($kind !== 'pool') {
+        foreach (allActivityRecords($b) as $r) {
+            $candidates[] = ['kind' => 'activity', 'id' => $r['id'], 'name' => $r['name'], 'gfx' => $r['gfx'], 'el' => $r['el']];
+        }
+    }
+    foreach ($candidates as $c) {
+        if (strcasecmp($c['id'], $sel) === 0) {
+            return $c;
+        }
+    }
+    $matches = [];
+    foreach ($candidates as $c) {
+        if (str_starts_with(strtolower($c['id']), strtolower($sel))) {
+            $matches[] = $c;
+        }
+    }
+    if (count($matches) === 1) {
+        return $matches[0];
+    }
+    if (count($matches) > 1) {
+        $list = implode(', ', array_map(fn($c) => $c['kind'] . ':' . substr($c['id'], 0, 8) . ' "' . $c['name'] . '"', $matches));
+        throw new RuntimeException("Endpoint \"$sel\" ambigu, cocok dengan: $list");
+    }
+    foreach ([false, true] as $ci) {
+        $matches = [];
+        foreach ($candidates as $c) {
+            $match = $ci ? strcasecmp($c['name'], $sel) === 0 : $c['name'] === $sel;
+            if ($match) {
+                $matches[] = $c;
+            }
+        }
+        if (count($matches) === 1) {
+            return $matches[0];
+        }
+        if (count($matches) > 1) {
+            $list = implode(', ', array_map(fn($c) => $c['kind'] . ':' . substr($c['id'], 0, 8) . ' "' . $c['name'] . '"', $matches));
+            throw new RuntimeException("Endpoint \"$sel\" ambigu, cocok dengan: $list (gunakan prefix pool: atau node:)");
+        }
+    }
+    throw new RuntimeException("Endpoint tidak ditemukan: \"$sel\" (bisa node atau pool; gunakan prefix pool: atau node: bila perlu)");
+}
+
+function findMessageFlow(Bpm $b, string $sel): DOMElement
+{
+    $flows = [];
+    foreach ($b->xp->query('/x:Package/x:MessageFlows/x:MessageFlow') as $mf) {
+        if ($mf instanceof DOMElement) {
+            $flows[] = $mf;
+        }
+    }
+    foreach ($flows as $mf) {
+        if (strcasecmp($mf->getAttribute('Id'), $sel) === 0) {
+            return $mf;
+        }
+    }
+    $matches = [];
+    foreach ($flows as $mf) {
+        if (str_starts_with(strtolower($mf->getAttribute('Id')), strtolower($sel))) {
+            $matches[] = $mf;
+        }
+    }
+    if (count($matches) === 1) {
+        return $matches[0];
+    }
+    if (count($matches) > 1) {
+        $list = implode(', ', array_map(fn($mf) => substr($mf->getAttribute('Id'), 0, 8) . ' "' . $mf->getAttribute('Name') . '"', $matches));
+        throw new RuntimeException("Selector message flow \"$sel\" ambigu, cocok dengan: $list");
+    }
+    foreach ([false, true] as $ci) {
+        $matches = [];
+        foreach ($flows as $mf) {
+            $name = $mf->getAttribute('Name');
+            $match = $ci ? strcasecmp($name, $sel) === 0 : $name === $sel;
+            if ($match) {
+                $matches[] = $mf;
+            }
+        }
+        if (count($matches) === 1) {
+            return $matches[0];
+        }
+        if (count($matches) > 1) {
+            $list = implode(', ', array_map(fn($mf) => substr($mf->getAttribute('Id'), 0, 8) . ' "' . $mf->getAttribute('Name') . '"', $matches));
+            throw new RuntimeException("Selector message flow \"$sel\" ambigu, cocok dengan: $list");
+        }
+    }
+    throw new RuntimeException("Message flow tidak ditemukan: \"$sel\"");
+}
+
+function findLaneWithPool(Bpm $b, string $sel, ?string $poolSel = null): array
+{
+    $pools = $poolSel !== null ? [findPool($b, $poolSel)] : getPools($b);
+    $candidates = [];
+    foreach ($pools as $pool) {
+        foreach ($pool['lanes'] as $lane) {
+            $candidates[] = ['pool' => $pool, 'lane' => $lane];
+        }
+    }
+    foreach ($candidates as $c) {
+        if (strcasecmp($c['lane']['id'], $sel) === 0) {
+            return $c;
+        }
+    }
+    $matches = [];
+    foreach ($candidates as $c) {
+        if (str_starts_with(strtolower($c['lane']['id']), strtolower($sel))) {
+            $matches[] = $c;
+        }
+    }
+    if (count($matches) === 1) {
+        return $matches[0];
+    }
+    if (count($matches) > 1) {
+        $list = implode(', ', array_map(fn($c) => substr($c['lane']['id'], 0, 8) . ' "' . $c['lane']['name'] . '" (pool ' . $c['pool']['name'] . ')', $matches));
+        throw new RuntimeException("Selector lane \"$sel\" ambigu, cocok dengan: $list");
+    }
+    foreach ([false, true] as $ci) {
+        $matches = [];
+        foreach ($candidates as $c) {
+            $match = $ci ? strcasecmp($c['lane']['name'], $sel) === 0 : $c['lane']['name'] === $sel;
+            if ($match) {
+                $matches[] = $c;
+            }
+        }
+        if (count($matches) === 1) {
+            return $matches[0];
+        }
+        if (count($matches) > 1) {
+            $list = implode(', ', array_map(fn($c) => $c['lane']['name'] . ' (pool ' . $c['pool']['name'] . ')', $matches));
+            throw new RuntimeException("Lane \"$sel\" ambigu, ada di beberapa pool: $list. Gunakan --pool=\"...\".");
+        }
+    }
+    throw new RuntimeException("Lane tidak ditemukan: \"$sel\"");
+}
+
+function owningProcessElement(Bpm $b, DOMElement $scopeEl): DOMElement
+{
+    foreach (getProcesses($b) as $proc) {
+        if ($proc['el']->isSameNode($scopeEl)) {
+            return $proc['el'];
+        }
+        if ($proc['activitySetsEl']) {
+            foreach (childEls($proc['activitySetsEl'], 'ActivitySet') as $as) {
+                if ($as->isSameNode($scopeEl)) {
+                    return $proc['el'];
+                }
+            }
+        }
+    }
+    throw new RuntimeException('WorkflowProcess pemilik scope tidak ditemukan.');
+}
+
+function activitySetBySubprocess(Bpm $b, array $rec): array
+{
+    if ($rec['type'] !== 'subprocess') {
+        throw new RuntimeException("Node \"{$rec['name']}\" bukan sub-process.");
+    }
+    $ba = childEl($rec['el'], 'BlockActivity');
+    $setId = $ba?->getAttribute('ActivitySetId');
+    if ($setId === null || $setId === '') {
+        throw new RuntimeException("Sub-process \"{$rec['name']}\" tidak punya ActivitySetId.");
+    }
+    foreach ($b->xp->query('//x:ActivitySet') as $as) {
+        if ($as instanceof DOMElement && $as->getAttribute('Id') === $setId) {
+            return [
+                'el' => $as,
+                'id' => $setId,
+                'name' => $as->getAttribute('Name'),
+                'activitiesEl' => childEl($as, 'Activities'),
+                'transitionsEl' => childEl($as, 'Transitions'),
+            ];
+        }
+    }
+    throw new RuntimeException("ActivitySet $setId untuk sub-process \"{$rec['name']}\" tidak ditemukan.");
+}
+
+function placeInRect(array $rect, float $w, float $h, array $existing, string $label): array
+{
+    $pad = 10.0;
+    if (!$existing) {
+        return [$rect['x'] + 50, $rect['y'] + ($rect['height'] - $h) / 2, null];
+    }
+    $maxRight = null;
+    $maxBottom = null;
+    foreach ($existing as $g) {
+        $right = $g['x'] + $g['width'];
+        $bottom = $g['y'] + $g['height'];
+        if ($maxRight === null || $right > $maxRight) {
+            $maxRight = $right;
+        }
+        if ($maxBottom === null || $bottom > $maxBottom) {
+            $maxBottom = $bottom;
+        }
+    }
+    $centerY = $rect['y'] + ($rect['height'] - $h) / 2;
+    $x = $maxRight + 110;
+    if ($x + $w <= $rect['x'] + $rect['width'] - $pad) {
+        return [$x, $centerY, null];
+    }
+    $nextX = $rect['x'] + 50;
+    $nextY = $maxBottom + 40;
+    if ($nextY + $h <= $rect['y'] + $rect['height'] - 5) {
+        return [$nextX, $nextY, null];
+    }
+    return [$x, $centerY, "$label tidak cukup ruang; node diletakkan di luar batas (x=" . fmtNum($x) . ') — gunakan move untuk merapikan.'];
+}
+
+function placeInActivitySet(array $existing, float $w, float $h): array
+{
+    if (!$existing) {
+        return [80.0, 80.0, null];
+    }
+    $maxRight = null;
+    $minY = null;
+    foreach ($existing as $g) {
+        $right = $g['x'] + $g['width'];
+        if ($maxRight === null || $right > $maxRight) {
+            $maxRight = $right;
+        }
+        if ($minY === null || $g['y'] < $minY) {
+            $minY = $g['y'];
+        }
+    }
+    return [$maxRight + 110, (float) $minY, null];
+}
+
 // ---------------------------------------------------------------------------
 // Commands: read
 // ---------------------------------------------------------------------------
@@ -1460,13 +1711,13 @@ function cmdAdd(array $args): int
 {
     [$pos, $opt] = parseArgs($args);
     if (!isset($pos[0])) {
-        throw new RuntimeException('Pemakaian: add <file> --type=task|start|end|gateway|subprocess --name="..." --pool="..." [--lane="..."] [--x= --y=]');
+        throw new RuntimeException('Pemakaian: add <file> --type=task|start|end|gateway|subprocess --name="..." --pool="..." [--lane="..."] [--subprocess="..."] [--x= --y=]');
     }
     $b = loadBpm(resolveFile($pos[0]));
     $type = strtolower(requireOpt($opt, 'type'));
     $allowed = ['task', 'start', 'end', 'gateway', 'subprocess'];
     if (!in_array($type, $allowed, true)) {
-        throw new RuntimeException("--type harus salah satu dari: " . implode(', ', $allowed));
+        throw new RuntimeException('--type harus salah satu dari: ' . implode(', ', $allowed));
     }
     $name = (string) ($opt['name'] ?? '');
     if (!in_array($type, ['start', 'end'], true) && trim($name) === '') {
@@ -1481,60 +1732,96 @@ function cmdAdd(array $args): int
     ];
     [$w, $h] = $sizes[$type];
 
-    $pool = findPool($b, requireOpt($opt, 'pool'));
-    $proc = findProcessForPool($b, $pool);
-    $actsEl = ensureChild($proc['el'], 'Activities', ['Transitions', 'ExtendedAttributes']);
-
+    $subSel = isset($opt['subprocess']) && $opt['subprocess'] !== true && $opt['subprocess'] !== '' ? (string) $opt['subprocess'] : null;
+    $subRec = null;
+    $pool = null;
+    $procEl = null;
     $lane = null;
-    if (isset($opt['lane']) && $opt['lane'] !== true && $opt['lane'] !== '') {
-        $lane = findLane($pool, (string) $opt['lane']);
-    } elseif ($pool['lanes'] && !isset($opt['x']) && !isset($opt['y'])) {
-        $laneNames = implode(', ', array_map(fn($l) => $l['name'], $pool['lanes']));
-        throw new RuntimeException("Pool \"{$pool['name']}\" punya lane; tentukan --lane (atau --x/--y eksplisit). Lane: $laneNames");
-    }
+    $warning = null;
+    $existingGfx = [];
+    $actsEl = null;
 
-    $x = null;
-    $y = null;
-    if (isset($opt['x']) || isset($opt['y'])) {
-        if (!isset($opt['x'], $opt['y'])) {
-            throw new RuntimeException('--x dan --y harus diberikan berdua.');
+    if ($subSel !== null) {
+        if (isset($opt['lane']) && $opt['lane'] !== true && $opt['lane'] !== '') {
+            throw new RuntimeException('--lane tidak berlaku untuk node di dalam sub-process (ActivitySet tidak punya lane).');
         }
-        $x = (float) $opt['x'];
-        $y = (float) $opt['y'];
-        if ($lane === null && $pool['lanes']) {
-            $lane = laneOf($pool, ['x' => $x, 'y' => $y, 'width' => $w, 'height' => $h]);
+        $subRec = findActivity($b, $subSel);
+        $actSet = activitySetBySubprocess($b, $subRec);
+        $scopeEl = $actSet['el'];
+        $actsEl = $actSet['activitiesEl'];
+        if (!$actsEl) {
+            $actsEl = ensureChild($scopeEl, 'Activities', ['Transitions']);
         }
-    } elseif ($lane !== null) {
-        $lr = laneRect($pool, $lane);
-        $maxRight = null;
+        $procEl = owningProcessElement($b, $scopeEl);
+        $pool = $subRec['pool'];
         foreach (allActivityRecords($b) as $r) {
-            if ($r['pool'] && $r['pool']['id'] === $pool['id'] && $r['lane'] && $r['lane']['id'] === $lane['id']) {
-                $right = $r['gfx']['x'] + $r['gfx']['width'];
-                if ($maxRight === null || $right > $maxRight) {
-                    $maxRight = $right;
-                }
+            if ($r['scope']['el']->isSameNode($scopeEl)) {
+                $existingGfx[] = $r['gfx'];
             }
         }
-        $x = $maxRight === null ? $lr['x'] + 50 : $maxRight + 115;
-        $y = $lr['y'] + ($lr['height'] - $h) / 2;
+        if (isset($opt['x']) || isset($opt['y'])) {
+            if (!isset($opt['x'], $opt['y'])) {
+                throw new RuntimeException('--x dan --y harus diberikan berdua.');
+            }
+            $x = (float) $opt['x'];
+            $y = (float) $opt['y'];
+        } else {
+            [$x, $y, $warning] = placeInActivitySet($existingGfx, $w, $h);
+        }
     } else {
-        $maxRight = null;
-        foreach (allActivityRecords($b) as $r) {
-            if ($r['pool'] && $r['pool']['id'] === $pool['id'] && $r['scope']['type'] === 'process') {
-                $right = $r['gfx']['x'] + $r['gfx']['width'];
-                if ($maxRight === null || $right > $maxRight) {
-                    $maxRight = $right;
+        $pool = findPool($b, requireOpt($opt, 'pool'));
+        $proc = findProcessForPool($b, $pool);
+        $procEl = $proc['el'];
+        $actsEl = ensureChild($procEl, 'Activities', ['Transitions', 'ExtendedAttributes']);
+
+        if (isset($opt['lane']) && $opt['lane'] !== true && $opt['lane'] !== '') {
+            $lane = findLane($pool, (string) $opt['lane']);
+        } elseif ($pool['lanes'] && !isset($opt['x']) && !isset($opt['y'])) {
+            $laneNames = implode(', ', array_map(fn($l) => $l['name'], $pool['lanes']));
+            throw new RuntimeException("Pool \"{$pool['name']}\" punya lane; tentukan --lane (atau --x/--y eksplisit). Lane: $laneNames");
+        }
+
+        if (isset($opt['x']) || isset($opt['y'])) {
+            if (!isset($opt['x'], $opt['y'])) {
+                throw new RuntimeException('--x dan --y harus diberikan berdua.');
+            }
+            $x = (float) $opt['x'];
+            $y = (float) $opt['y'];
+            if ($lane === null && $pool['lanes']) {
+                $lane = laneOf($pool, ['x' => $x, 'y' => $y, 'width' => $w, 'height' => $h]);
+            }
+        } else {
+            if ($lane !== null) {
+                $rect = laneRect($pool, $lane);
+                $label = 'Lane "' . $lane['name'] . '"';
+                foreach (allActivityRecords($b) as $r) {
+                    if ($r['pool'] && $r['pool']['id'] === $pool['id'] && $r['scope']['type'] === 'process' && $r['lane'] && $r['lane']['id'] === $lane['id']) {
+                        $existingGfx[] = $r['gfx'];
+                    }
+                }
+            } else {
+                $rect = $pool['gfx'];
+                if ($rect['width'] <= 0) {
+                    $rect['width'] = 700.0;
+                }
+                if ($rect['height'] <= 0) {
+                    $rect['height'] = 350.0;
+                }
+                $label = 'Pool "' . $pool['name'] . '"';
+                foreach (allActivityRecords($b) as $r) {
+                    if ($r['pool'] && $r['pool']['id'] === $pool['id'] && $r['scope']['type'] === 'process') {
+                        $existingGfx[] = $r['gfx'];
+                    }
                 }
             }
+            [$x, $y, $warning] = placeInRect($rect, $w, $h, $existingGfx, $label);
         }
-        $x = $maxRight === null ? $pool['gfx']['x'] + 50 : $maxRight + 115;
-        $y = $pool['gfx']['y'] + ($pool['gfx']['height'] - $h) / 2;
     }
 
     $id = isset($opt['id']) && $opt['id'] !== true ? (string) $opt['id'] : guidv4();
     $setId = null;
     if ($type === 'subprocess') {
-        $setsEl = ensureChild($proc['el'], 'ActivitySets', ['DataInputOutputs', 'Activities', 'Transitions', 'ExtendedAttributes']);
+        $setsEl = ensureChild($procEl, 'ActivitySets', ['DataInputOutputs', 'Activities', 'Transitions', 'ExtendedAttributes']);
         $setId = $id;
         $setsEl->appendChild(createActivitySet($b, $setId, $name));
     }
@@ -1543,6 +1830,8 @@ function cmdAdd(array $args): int
     saveBpm($b);
 
     $laneName = $lane['name'] ?? null;
+    $poolName = $pool['name'] ?? null;
+    $subName = $subRec['name'] ?? null;
     if (isset($opt['json'])) {
         outJson([
             'ok' => true,
@@ -1551,13 +1840,28 @@ function cmdAdd(array $args): int
             'id' => $id,
             'type' => $type,
             'name' => $name,
-            'pool' => $pool['name'],
+            'pool' => $poolName,
             'lane' => $laneName,
+            'subprocess' => $subName,
             'x' => $x,
             'y' => $y,
+            'warning' => $warning,
         ]);
     } else {
-        echo "Added $type \"$name\" id=$id pool={$pool['name']}" . ($laneName !== null ? " lane=$laneName" : '') . ' x=' . fmtNum($x) . ' y=' . fmtNum($y) . "\n";
+        echo "Added $type \"$name\" id=$id";
+        if ($poolName !== null && $subName === null) {
+            echo " pool=$poolName";
+        }
+        if ($laneName !== null) {
+            echo " lane=$laneName";
+        }
+        if ($subName !== null) {
+            echo " subprocess=\"$subName\"";
+        }
+        echo ' x=' . fmtNum($x) . ' y=' . fmtNum($y) . "\n";
+        if ($warning !== null) {
+            echo "Warning: $warning\n";
+        }
         echo "Backup: {$b->path}.bak\n";
     }
     return 0;
@@ -1669,24 +1973,90 @@ function cmdDelete(array $args): int
     return 0;
 }
 
+function rectAnchor(array $r, float $tx, float $ty): array
+{
+    $cx = $r['x'] + $r['width'] / 2;
+    $cy = $r['y'] + $r['height'] / 2;
+    $dx = $tx - $cx;
+    $dy = $ty - $cy;
+    if (abs($dx) < 0.0001 && abs($dy) < 0.0001) {
+        return [$cx, $cy];
+    }
+    $sx = abs($dx) > 0.0001 ? ($r['width'] / 2) / abs($dx) : PHP_FLOAT_MAX;
+    $sy = abs($dy) > 0.0001 ? ($r['height'] / 2) / abs($dy) : PHP_FLOAT_MAX;
+    $s = min($sx, $sy);
+    return [$cx + $dx * $s, $cy + $dy * $s];
+}
+
 function edgePoints(array $a, array $b): array
 {
     $acx = $a['x'] + $a['width'] / 2;
     $acy = $a['y'] + $a['height'] / 2;
     $bcx = $b['x'] + $b['width'] / 2;
     $bcy = $b['y'] + $b['height'] / 2;
-    $dx = $bcx - $acx;
-    $dy = $bcy - $acy;
-    if (abs($dx) >= abs($dy)) {
-        return [
-            [$dx >= 0 ? $a['x'] + $a['width'] : $a['x'], $acy],
-            [$dx >= 0 ? $b['x'] : $b['x'] + $b['width'], $bcy],
-        ];
+    return [rectAnchor($a, $bcx, $bcy), rectAnchor($b, $acx, $acy)];
+}
+
+function setConnectorPoints(Bpm $b, DOMElement $el, array $fromGfx, array $toGfx): void
+{
+    $cgi = childEl($el, 'ConnectorGraphicsInfos');
+    if (!$cgi) {
+        $cgi = $b->doc->createElementNS(XPDL_NS, 'ConnectorGraphicsInfos');
+        $before = childEl($el, 'ExtendedAttributes');
+        if ($before) {
+            $el->insertBefore($cgi, $before);
+        } else {
+            $el->appendChild($cgi);
+        }
     }
-    return [
-        [$acx, $dy >= 0 ? $a['y'] + $a['height'] : $a['y']],
-        [$bcx, $dy >= 0 ? $b['y'] : $b['y'] + $b['height']],
-    ];
+    $infos = childEls($cgi, 'ConnectorGraphicsInfo');
+    $info = $infos[0] ?? null;
+    for ($i = 1; $i < count($infos); $i++) {
+        $cgi->removeChild($infos[$i]);
+    }
+    if (!$info) {
+        $info = $b->doc->createElementNS(XPDL_NS, 'ConnectorGraphicsInfo');
+        $info->appendChild(buildFormatting($b));
+        $cgi->appendChild($info);
+    }
+    $info->removeAttribute('FromPort');
+    $info->removeAttribute('ToPort');
+    foreach (childEls($info, 'Coordinates') as $c) {
+        $info->removeChild($c);
+    }
+    [$p1, $p2] = edgePoints($fromGfx, $toGfx);
+    foreach ([$p1, $p2] as $pt) {
+        $c = $b->doc->createElementNS(XPDL_NS, 'Coordinates');
+        $c->setAttribute('XCoordinate', fmtNum($pt[0]));
+        $c->setAttribute('YCoordinate', fmtNum($pt[1]));
+        $info->appendChild($c);
+    }
+    if ($info->hasAttribute('TextX')) {
+        $info->setAttribute('TextX', fmtNum(($p1[0] + $p2[0]) / 2));
+    }
+    if ($info->hasAttribute('TextY')) {
+        $info->setAttribute('TextY', fmtNum(($p1[1] + $p2[1]) / 2));
+    }
+}
+
+function buildFallbackMessageFlow(Bpm $b): DOMElement
+{
+    $doc = $b->doc;
+    $mf = $doc->createElementNS(XPDL_NS, 'MessageFlow');
+    $cgi = $doc->createElementNS(XPDL_NS, 'ConnectorGraphicsInfos');
+    $info = $doc->createElementNS(XPDL_NS, 'ConnectorGraphicsInfo');
+    $info->setAttribute('ToolId', 'BizAgi_Process_Modeler');
+    $info->setAttribute('BorderColor', '-16777216');
+    $info->appendChild(buildFormatting($b));
+    $cgi->appendChild($info);
+    $mf->appendChild($cgi);
+    $ea = $doc->createElementNS(XPDL_NS, 'ExtendedAttributes');
+    $attr = $doc->createElementNS(XPDL_NS, 'ExtendedAttribute');
+    $attr->setAttribute('Name', 'RuntimeProperties');
+    $attr->setAttribute('Value', '{}');
+    $ea->appendChild($attr);
+    $mf->appendChild($ea);
+    return $mf;
 }
 
 function buildFallbackTransition(Bpm $b): DOMElement
@@ -1719,7 +2089,7 @@ function cmdConnect(array $args): int
         throw new RuntimeException('Tidak bisa connect node ke dirinya sendiri.');
     }
     if (!$from['scope']['el']->isSameNode($to['scope']['el'])) {
-        throw new RuntimeException('Node berada di scope berbeda (pool/process/activity-set berbeda). Lintas pool memakai Message Flow (belum didukung CLI).');
+        throw new RuntimeException('Node berada di scope berbeda (pool/process/activity-set berbeda). Lintas pool memakai `message-connect` (Message Flow).');
     }
     $scope = $from['scope'];
     $transEl = $scope['transitionsEl'];
@@ -1771,39 +2141,7 @@ function cmdConnect(array $args): int
         $cond->removeAttribute('Type');
     }
 
-    $cgi = childEl($trEl, 'ConnectorGraphicsInfos');
-    if (!$cgi) {
-        $cgi = $b->doc->createElementNS(XPDL_NS, 'ConnectorGraphicsInfos');
-        $trEl->appendChild($cgi);
-    }
-    $infos = childEls($cgi, 'ConnectorGraphicsInfo');
-    $info = $infos[0] ?? null;
-    for ($i = 1; $i < count($infos); $i++) {
-        $cgi->removeChild($infos[$i]);
-    }
-    if (!$info) {
-        $info = $b->doc->createElementNS(XPDL_NS, 'ConnectorGraphicsInfo');
-        $info->appendChild(buildFormatting($b));
-        $cgi->appendChild($info);
-    }
-    $info->removeAttribute('FromPort');
-    $info->removeAttribute('ToPort');
-    foreach (childEls($info, 'Coordinates') as $c) {
-        $info->removeChild($c);
-    }
-    [$p1, $p2] = edgePoints($from['gfx'], $to['gfx']);
-    foreach ([$p1, $p2] as $pt) {
-        $c = $b->doc->createElementNS(XPDL_NS, 'Coordinates');
-        $c->setAttribute('XCoordinate', fmtNum($pt[0]));
-        $c->setAttribute('YCoordinate', fmtNum($pt[1]));
-        $info->appendChild($c);
-    }
-    if ($info->hasAttribute('TextX')) {
-        $info->setAttribute('TextX', fmtNum(($p1[0] + $p2[0]) / 2));
-    }
-    if ($info->hasAttribute('TextY')) {
-        $info->setAttribute('TextY', fmtNum(($p1[1] + $p2[1]) / 2));
-    }
+    setConnectorPoints($b, $trEl, $from['gfx'], $to['gfx']);
 
     $transEl->appendChild($trEl);
     saveBpm($b);
@@ -1857,6 +2195,196 @@ function cmdDisconnect(array $args): int
     return 0;
 }
 
+function cmdMessageConnect(array $args): int
+{
+    [$pos, $opt] = parseArgs($args);
+    if (!isset($pos[0])) {
+        throw new RuntimeException('Pemakaian: message-connect <file> --from=<node|pool> --to=<node|pool> [--label="..."] [--id=...] [--json]');
+    }
+    $b = loadBpm(resolveFile($pos[0]));
+    $from = findEndpoint($b, requireOpt($opt, 'from'));
+    $to = findEndpoint($b, requireOpt($opt, 'to'));
+    if ($from['id'] === $to['id']) {
+        throw new RuntimeException('Source dan Target sama; message flow tidak bisa menunjuk ke dirinya sendiri.');
+    }
+    $label = array_key_exists('label', $opt) ? (string) $opt['label'] : '';
+    $package = $b->xp->query('/x:Package')->item(0);
+    if (!($package instanceof DOMElement)) {
+        throw new RuntimeException('Package tidak ditemukan.');
+    }
+    $flowsEl = childEl($package, 'MessageFlows');
+    if (!$flowsEl) {
+        $flowsEl = $b->doc->createElementNS(XPDL_NS, 'MessageFlows');
+        $before = childEl($package, 'WorkflowProcesses') ?? childEl($package, 'ExtendedAttributes');
+        if ($before) {
+            $package->insertBefore($flowsEl, $before);
+        } else {
+            $package->appendChild($flowsEl);
+        }
+    }
+    foreach (childEls($flowsEl, 'MessageFlow') as $mf) {
+        if ($mf->getAttribute('Source') === $from['id'] && $mf->getAttribute('Target') === $to['id'] && $mf->getAttribute('Name') === $label) {
+            throw new RuntimeException('Message flow yang sama sudah ada: {' . substr($mf->getAttribute('Id'), 0, 8) . '}.');
+        }
+    }
+    $tpl = $b->xp->query('//x:MessageFlow')->item(0);
+    $mfEl = $tpl instanceof DOMElement ? $tpl->cloneNode(true) : buildFallbackMessageFlow($b);
+    if (!($mfEl instanceof DOMElement)) {
+        throw new RuntimeException('Gagal membuat elemen MessageFlow.');
+    }
+    $mid = isset($opt['id']) && $opt['id'] !== true ? (string) $opt['id'] : guidv4();
+    $mfEl->setAttribute('Id', $mid);
+    $mfEl->setAttribute('Source', $from['id']);
+    $mfEl->setAttribute('Target', $to['id']);
+    if ($label !== '') {
+        $mfEl->setAttribute('Name', $label);
+    } else {
+        $mfEl->removeAttribute('Name');
+    }
+    setConnectorPoints($b, $mfEl, $from['gfx'], $to['gfx']);
+    $flowsEl->appendChild($mfEl);
+    saveBpm($b);
+
+    if (isset($opt['json'])) {
+        outJson([
+            'ok' => true,
+            'action' => 'message-connect',
+            'file' => $b->path,
+            'id' => $mid,
+            'source' => ['kind' => $from['kind'], 'id' => $from['id'], 'name' => $from['name']],
+            'target' => ['kind' => $to['kind'], 'id' => $to['id'], 'name' => $to['name']],
+            'label' => $label !== '' ? $label : null,
+        ]);
+    } else {
+        echo "Message flow connected [{$from['kind']}:{$from['name']}] - - > [{$to['kind']}:{$to['name']}]" . ($label !== '' ? " \"$label\"" : '') . " id=$mid\n";
+        echo "Backup: {$b->path}.bak\n";
+    }
+    return 0;
+}
+
+function cmdMessageDisconnect(array $args): int
+{
+    [$pos, $opt] = parseArgs($args);
+    if (!isset($pos[0])) {
+        throw new RuntimeException('Pemakaian: message-disconnect <file> --from=<node|pool> --to=<node|pool> [--label="..."] [--json]');
+    }
+    $b = loadBpm(resolveFile($pos[0]));
+    $from = findEndpoint($b, requireOpt($opt, 'from'));
+    $to = findEndpoint($b, requireOpt($opt, 'to'));
+    $labelFilter = array_key_exists('label', $opt) ? (string) $opt['label'] : null;
+    $flows = [];
+    foreach ($b->xp->query('/x:Package/x:MessageFlows/x:MessageFlow') as $mf) {
+        if ($mf instanceof DOMElement) {
+            $flows[] = $mf;
+        }
+    }
+    $removed = 0;
+    foreach ($flows as $mf) {
+        if ($mf->getAttribute('Source') === $from['id'] && $mf->getAttribute('Target') === $to['id']) {
+            if ($labelFilter !== null && $mf->getAttribute('Name') !== $labelFilter) {
+                continue;
+            }
+            $mf->parentNode?->removeChild($mf);
+            $removed++;
+        }
+    }
+    if ($removed === 0) {
+        throw new RuntimeException('Message flow dari endpoint asal ke endpoint tujuan tidak ditemukan.');
+    }
+    saveBpm($b);
+    if (isset($opt['json'])) {
+        outJson(['ok' => true, 'action' => 'message-disconnect', 'file' => $b->path, 'from' => $from['id'], 'to' => $to['id'], 'removed' => $removed]);
+    } else {
+        echo "Disconnected message flow [{$from['name']}] - - > [{$to['name']}] ($removed removed)\n";
+        echo "Backup: {$b->path}.bak\n";
+    }
+    return 0;
+}
+
+function cmdMessageRename(array $args): int
+{
+    [$pos, $opt] = parseArgs($args);
+    if (count($pos) < 2) {
+        throw new RuntimeException('Pemakaian: message-rename <file> <message-flow> --name="..." [--json]');
+    }
+    $b = loadBpm(resolveFile($pos[0]));
+    $mf = findMessageFlow($b, $pos[1]);
+    if (!array_key_exists('name', $opt)) {
+        throw new RuntimeException('Berikan --name="..." untuk message flow.');
+    }
+    $name = (string) $opt['name'];
+    if ($name !== '') {
+        $mf->setAttribute('Name', $name);
+    } else {
+        $mf->removeAttribute('Name');
+    }
+    saveBpm($b);
+    if (isset($opt['json'])) {
+        outJson(['ok' => true, 'action' => 'message-rename', 'file' => $b->path, 'id' => $mf->getAttribute('Id'), 'name' => $name]);
+    } else {
+        echo 'Renamed message flow {' . substr($mf->getAttribute('Id'), 0, 8) . "} -> \"$name\"\n";
+        echo "Backup: {$b->path}.bak\n";
+    }
+    return 0;
+}
+
+function cmdRenamePool(array $args): int
+{
+    [$pos, $opt] = parseArgs($args);
+    if (count($pos) < 2) {
+        throw new RuntimeException('Pemakaian: rename-pool <file> <pool> --name="..." [--json]');
+    }
+    $b = loadBpm(resolveFile($pos[0]));
+    $pool = findPool($b, $pos[1]);
+    $name = (string) requireOpt($opt, 'name');
+    if (trim($name) === '') {
+        throw new RuntimeException('--name tidak boleh kosong.');
+    }
+    $old = $pool['name'];
+    $pool['el']->setAttribute('Name', $name);
+    $procRenamed = false;
+    foreach (getProcesses($b) as $proc) {
+        if ($proc['id'] === $pool['process']) {
+            $proc['el']->setAttribute('Name', $name);
+            $procRenamed = true;
+            break;
+        }
+    }
+    saveBpm($b);
+    if (isset($opt['json'])) {
+        outJson(['ok' => true, 'action' => 'rename-pool', 'file' => $b->path, 'id' => $pool['id'], 'from' => $old, 'name' => $name, 'process_renamed' => $procRenamed]);
+    } else {
+        echo "Renamed pool \"$old\" -> \"$name\"" . ($procRenamed ? ' (WorkflowProcess ikut di-rename)' : '') . "\n";
+        echo "Backup: {$b->path}.bak\n";
+    }
+    return 0;
+}
+
+function cmdRenameLane(array $args): int
+{
+    [$pos, $opt] = parseArgs($args);
+    if (count($pos) < 2) {
+        throw new RuntimeException('Pemakaian: rename-lane <file> <lane> [--pool="..."] --name="..." [--json]');
+    }
+    $b = loadBpm(resolveFile($pos[0]));
+    $poolSel = isset($opt['pool']) && $opt['pool'] !== true && $opt['pool'] !== '' ? (string) $opt['pool'] : null;
+    $match = findLaneWithPool($b, $pos[1], $poolSel);
+    $name = (string) requireOpt($opt, 'name');
+    if (trim($name) === '') {
+        throw new RuntimeException('--name tidak boleh kosong.');
+    }
+    $old = $match['lane']['name'];
+    $match['lane']['el']->setAttribute('Name', $name);
+    saveBpm($b);
+    if (isset($opt['json'])) {
+        outJson(['ok' => true, 'action' => 'rename-lane', 'file' => $b->path, 'id' => $match['lane']['id'], 'pool' => $match['pool']['name'], 'from' => $old, 'name' => $name]);
+    } else {
+        echo "Renamed lane \"$old\" -> \"$name\" in pool \"{$match['pool']['name']}\"\n";
+        echo "Backup: {$b->path}.bak\n";
+    }
+    return 0;
+}
+
 function cmdMove(array $args): int
 {
     [$pos, $opt] = parseArgs($args);
@@ -1886,13 +2414,67 @@ function cmdMove(array $args): int
     if ($ngi->hasAttribute('TextY')) {
         $ngi->setAttribute('TextY', fmtNum($y + $rec['gfx']['height'] + 4));
     }
+
+    $gfxById = [];
+    foreach (allActivityRecords($b) as $r) {
+        $gfxById[$r['id']] = $r['gfx'];
+    }
+    $updatedFlows = 0;
+    $transEl = $rec['scope']['transitionsEl'];
+    if ($transEl) {
+        foreach (childEls($transEl, 'Transition') as $tr) {
+            $fromId = $tr->getAttribute('From');
+            $toId = $tr->getAttribute('To');
+            if ($fromId !== $rec['id'] && $toId !== $rec['id']) {
+                continue;
+            }
+            if (!isset($gfxById[$fromId], $gfxById[$toId])) {
+                continue;
+            }
+            setConnectorPoints($b, $tr, $gfxById[$fromId], $gfxById[$toId]);
+            $updatedFlows++;
+        }
+    }
+    $endpointGfx = $gfxById;
+    foreach (getPools($b) as $p) {
+        $endpointGfx[$p['id']] = $p['gfx'];
+    }
+    $updatedMessageFlows = 0;
+    $messageFlows = [];
+    foreach ($b->xp->query('/x:Package/x:MessageFlows/x:MessageFlow') as $mf) {
+        if ($mf instanceof DOMElement) {
+            $messageFlows[] = $mf;
+        }
+    }
+    foreach ($messageFlows as $mf) {
+        $src = $mf->getAttribute('Source');
+        $dst = $mf->getAttribute('Target');
+        if ($src !== $rec['id'] && $dst !== $rec['id']) {
+            continue;
+        }
+        if (!isset($endpointGfx[$src], $endpointGfx[$dst])) {
+            continue;
+        }
+        setConnectorPoints($b, $mf, $endpointGfx[$src], $endpointGfx[$dst]);
+        $updatedMessageFlows++;
+    }
     saveBpm($b);
 
-    $lane = $rec['pool'] ? laneOf($rec['pool'], ['x' => $x, 'y' => $y, 'width' => $rec['gfx']['width'], 'height' => $rec['gfx']['height']]) : null;
+    $lane = ($rec['scope']['type'] === 'process' && $rec['pool']) ? laneOf($rec['pool'], ['x' => $x, 'y' => $y, 'width' => $rec['gfx']['width'], 'height' => $rec['gfx']['height']]) : null;
     if (isset($opt['json'])) {
-        outJson(['ok' => true, 'action' => 'move', 'file' => $b->path, 'id' => $rec['id'], 'x' => $x, 'y' => $y, 'lane' => $lane['name'] ?? null]);
+        outJson([
+            'ok' => true,
+            'action' => 'move',
+            'file' => $b->path,
+            'id' => $rec['id'],
+            'x' => $x,
+            'y' => $y,
+            'lane' => $lane['name'] ?? null,
+            'updated_flows' => $updatedFlows,
+            'updated_message_flows' => $updatedMessageFlows,
+        ]);
     } else {
-        echo "Moved \"{$rec['name']}\" {" . substr($rec['id'], 0, 8) . "} to x=" . fmtNum($x) . ' y=' . fmtNum($y) . ($lane ? " lane={$lane['name']}" : '') . "\n";
+        echo "Moved \"{$rec['name']}\" {" . substr($rec['id'], 0, 8) . "} to x=" . fmtNum($x) . ' y=' . fmtNum($y) . ($lane ? " lane={$lane['name']}" : '') . " (flows updated: $updatedFlows)\n";
         echo "Backup: {$b->path}.bak\n";
     }
     return 0;

@@ -64,8 +64,10 @@ The CLI reads the first `*.diag` entry, extracts `Diagram.xml` in memory, edits 
 
 - Every mutation: parse `Diagram.xml` → edit DOM → serialize → re-parse to confirm well-formed XML → copy original `.bpm` to `<file>.bpm.bak` → write new nested `.diag` into a working copy → replace `.bpm`. If any step fails before replacement, the original stays intact.
 - New activities clone an existing activity of the same type from the same file when available (preserving Bizagi's exact element order/extra fields), then override `Id`, `Name`, cleared description/documentation, coordinates, and size. If no template exists, a built-in minimal fallback structure is generated.
-- New transitions clone an existing transition, then override `Id`, `From`, `To`, `Name`, condition, and replace the connector geometry with a two-point straight line between the shapes.
-- `add --type=subprocess` creates the `BlockActivity` activity and a matching empty `ActivitySet` with the same Id.
+- New transitions and message flows clone an existing element of the same kind when available, then override `Id`, endpoints, `Name`, condition (for transitions), and replace the connector geometry with two points anchored on the shape boundaries (source boundary toward target center, and vice versa).
+- `add --type=subprocess` creates the `BlockActivity` activity and a matching empty `ActivitySet` with the same Id. `add --subprocess="<node>"` targets that `ActivitySet`'s `Activities` list directly (coordinates are local to the activity set).
+- Auto-placement appends after the rightmost existing node in the container (lane, pool, or activity set); it wraps to a new row when the lane/pool row overflows and emits a warning if no room remains.
+- `move` recomputes connector points for every transition and message flow attached to the moved node.
 
 ### Bizagi desktop interaction
 
@@ -76,9 +78,8 @@ The CLI reads the first `*.diag` entry, extracts `Diagram.xml` in memory, edits 
 
 ### Current limitations
 
-- Message flow create/edit is not implemented (read + validate only).
-- `add` targets the pool's main `WorkflowProcess`; adding nodes into an existing `ActivitySet` is not supported.
-- Pools and lanes cannot be created or renamed.
+- Pools and lanes cannot be created yet (renaming, moving nodes between lanes, and editing sub-process contents are supported).
+- Message flows can be created, renamed, disconnected, moved with their endpoints, and validated — but multi-point routed paths are simplified to a straight two-point connector (Bizagi can re-route on open/edit).
 - Only exclusive gateway (`Route`) is created by `add --type=gateway`; intermediate events, boundary events, pools of collaborators, and advanced loop types are not modeled.
 - `show --json` / `ascii` are read-only snapshots of the current file.
 
@@ -90,7 +91,9 @@ The CLI reads the first `*.diag` entry, extracts `Diagram.xml` in memory, edits 
 - `Pool@Process` menunjuk `WorkflowProcess`; `Lane` berada di dalam pool. Koordinat node absolut; koordinat lane relatif terhadap pool. Keanggotaan lane ditentukan secara geometris dari titik tengah node.
 - Tipe `Activity`: `Implementation/Task` (task), `Route` (gateway), `Event/StartEvent`, `Event/EndEvent`, `BlockActivity` (sub-process; Id sama dengan `ActivitySet`).
 - `Transition@From/To` merujuk node di scope yang sama; label gateway ada di `Transition@Name` plus `Condition Type="CONDITION"`. `MessageFlow` memakai `Source`/`Target` yang bisa Activity atau Pool.
-- Isi `ActivitySet` punya ruang koordinat lokal sendiri → tidak dicek lane.
+- Isi `ActivitySet` punya ruang koordinat lokal sendiri → tidak dicek lane; bisa diisi lewat `add --subprocess="<node>"`.
 - Setiap perubahan: validasi XML → backup `.bpm.bak` → tulis ulang `.diag` di salinan kerja → ganti `.bpm`. Jika gagal, file asli utuh.
+- `move` ikut memperbarui titik connector transition dan message flow yang terhubung.
+- Message flow (`Source`/`Target` node atau pool) bisa dibuat (`message-connect`), di-rename, diputus, dan divalidasi.
 - Bizagi tidak hot-reload dan Save-nya menimpa perubahan luar: alur aman = save Bizagi → close → jalankan CLI → buka lagi.
-- Batasan: belum bisa membuat message flow, menambah node ke dalam ActivitySet, atau membuat/rename pool/lane.
+- Batasan: belum bisa membuat pool/lane baru (rename sudah bisa), gateway hanya tipe exclusive, event menengah/boundary belum didukung.
