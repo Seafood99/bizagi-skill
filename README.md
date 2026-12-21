@@ -47,12 +47,19 @@ The skill folder must contain `SKILL.md` at its root; the directory name should 
 
 ### Quick start
 
-Put your models in `knowledge/bizagi/` (or pass any path). From the project root:
+Put your models in `knowledge/bizagi/` (or keep them anywhere and pass the path). Then add a short note to your project's `AGENTS.md` or project knowledge so the agent knows where diagrams live:
+
+```md
+## Bizagi models
+Bizagi Modeler diagrams live in `knowledge/bizagi/*.bpm`. Use the `bizagi` skill to read, validate, and edit them.
+```
+
+From the project root:
 
 ```bash
 php .agents/skills/bizagi/scripts/bizagi.php list
-php .agents/skills/bizagi/scripts/bizagi.php ascii "knowledge/bizagi/GDSK Logistic System (End-to-End).bpm"
-php .agents/skills/bizagi/scripts/bizagi.php validate "knowledge/bizagi/GDSK Logistic System (End-to-End).bpm"
+php .agents/skills/bizagi/scripts/bizagi.php ascii "knowledge/bizagi/model.bpm"
+php .agents/skills/bizagi/scripts/bizagi.php validate "knowledge/bizagi/model.bpm"
 ```
 
 Example `ascii` output:
@@ -172,7 +179,14 @@ Untuk VS Code workspace, pakai `.github/skills/bizagi`.
 
 ### Mulai cepat
 
-Taruh model di `knowledge/bizagi/` (atau berikan path apa pun), lalu dari root proyek:
+Taruh model di `knowledge/bizagi/` (atau di mana pun, cukup berikan path-nya). Lalu tambahkan catatan singkat di `AGENTS.md` atau knowledge proyek supaya agent tahu lokasi diagram:
+
+```md
+## Model Bizagi
+Diagram Bizagi Modeler ada di `knowledge/bizagi/*.bpm`. Gunakan skill `bizagi` untuk membaca, memvalidasi, dan mengeditnya.
+```
+
+Dari root proyek:
 
 ```bash
 php .agents/skills/bizagi/scripts/bizagi.php list
