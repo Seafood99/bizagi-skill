@@ -28,17 +28,24 @@ Lists `.bpm` files in a directory with pool/lane/node/flow counts and modificati
 php scripts/bizagi.php list
 ```
 
-### `show <file> [--json]`
+### `show <file> [--pool="..."] [--no-empty] [--json]`
 
-Prints package info, every pool with its lanes, every process/activity-set scope, each node (`type`, name, lane, coordinates, size, short id), every transition, and message flows. With `--json` returns the full structured summary.
+Prints package info, every pool with its lanes, every process/activity-set scope, each node (`type`, name, lane, coordinates, size, short id), every transition, and message flows. `--pool` limits output to one pool (and message flows touching it); `--no-empty` hides empty pools and empty sub-process sections. With `--json` returns the (filtered) structured summary.
 
-### `ascii <file>`
+### `ascii <file> [--pool="..."] [--lane="..."] [--no-flows] [--no-empty]`
 
 Renders the model as an ASCII flow diagram grouped by `POOL:` → `LANE:`, with a legend and `## Sub-Process:` sections for `ActivitySet` contents. Sub-process node coordinates are local to their activity set, so they are shown without lane grouping.
 
-### `validate <file> [--json]`
+Token-saving filters:
 
-Runs structural BPMN checks and prints `[ERROR]`, `[WARN]`, `[INFO]` findings followed by counts. `--json` returns:
+- `--pool="..."` — only that pool (message flows touching it included).
+- `--lane="..."` — only process-scope nodes in that lane and flows touching them (sub-process sections hidden). Use `--pool` too when lane names repeat.
+- `--no-flows` — omit all `FLOWS` sections (nodes only).
+- `--no-empty` — skip empty pools and empty sub-process sections.
+
+### `validate <file> [--summary] [--json]`
+
+Runs structural BPMN checks and prints `[ERROR]`, `[WARN]`, `[INFO]` findings followed by counts. `--summary` prints only the final counts line; `--json` returns the full result:
 
 ```json
 {
@@ -161,7 +168,7 @@ Renames a lane. Lane names may repeat across pools — pass `--pool` when ambigu
 ## Bahasa Indonesia (ringkas)
 
 - `<file>` bisa path langsung atau nama file di `knowledge/bizagi`; `<node>` bisa GUID penuh, 8 karakter awal GUID, atau nama unik.
-- `list` / `show` / `ascii` / `validate` untuk membaca dan mengecek. `validate` keluar dengan kode 1 jika ada error.
+- `list` / `show` / `ascii` / `validate` untuk membaca dan mengecek. `validate` keluar dengan kode 1 jika ada error. Hemat token: `ascii --pool/--lane/--no-flows/--no-empty`, `show --pool/--no-empty`, `validate --summary`.
 - `add` butuh `--name` untuk task/gateway/subprocess, `--pool`, dan `--lane` jika pool punya lane (kecuali memberi `--x/--y`). `subprocess` otomatis membuat `ActivitySet`. Tambahkan `--subprocess="<nama>"` untuk menaruh node di dalam sub-process (koordinat lokal, tanpa `--lane`). Penempatan otomatis pindah baris jika lane penuh, dan memberi warning jika masih meluber (rapikan dengan `move`).
 - `rename` mengubah nama/description/documentation; `delete` menghapus node sekaligus flow yang terkait (dan `ActivitySet` untuk sub-process); `connect`/`disconnect` untuk alur; `move` untuk koordinat (sekaligus pindah lane secara geometris dan memperbarui titik connector flow/message flow yang terhubung).
 - `connect` dari gateway otomatis menulis kondisi (`Condition Type="CONDITION"`); `--label` jadi nama cabang.

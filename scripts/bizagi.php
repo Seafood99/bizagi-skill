@@ -45,9 +45,9 @@ Bizagi Process Modeler CLI (.bpm = ZIP <-> .diag ZIP <-> XPDL 2.2 Diagram.xml)
 
 Pemakaian:
   php bizagi.php list [--dir=knowledge/bizagi] [--json]
-  php bizagi.php show <file> [--json]
-  php bizagi.php ascii <file>
-  php bizagi.php validate <file> [--json]
+  php bizagi.php show <file> [--pool="..."] [--no-empty] [--json]
+  php bizagi.php ascii <file> [--pool="..."] [--lane="..."] [--no-flows] [--no-empty]
+  php bizagi.php validate <file> [--summary] [--json]
   php bizagi.php add <file> --type=task|start|end|gateway|subprocess --name="..." --pool="..." [--lane="..."] [--subprocess="..."] [--x= --y=] [--id=...] [--json]
   php bizagi.php rename <file> <node> [--name="..."] [--description="..."] [--documentation="..."] [--json]
   php bizagi.php delete <file> <node> [--json]
@@ -620,6 +620,66 @@ function messageFlowLine(array $mf, array $labels): string
     return $from . ' - - > ' . $to . ($mf['name'] !== '' ? " \"{$mf['name']}\"" : '');
 }
 
+function filterSummaryByPool(Bpm $b, array $summary, string $poolSel): array
+{
+    $pool = findPool($b, $poolSel);
+    $poolId = $pool['id'];
+    $ids = [$poolId => true];
+    $kept = [];
+    foreach ($summary['pools'] as $p) {
+        if ($p['id'] !== $poolId) {
+            continue;
+        }
+        foreach ($p['scopes'] as $scope) {
+            foreach ($scope['activities'] as $a) {
+                $ids[$a['id']] = true;
+            }
+        }
+        $kept[] = $p;
+    }
+    $summary['pools'] = $kept;
+    $summary['message_flows'] = array_values(array_filter($summary['message_flows'], fn($mf) => isset($ids[$mf['from']]) || isset($ids[$mf['to']])));
+    return $summary;
+}
+
+function filterSummaryByLane(Bpm $b, array $summary, string $laneSel, ?string $poolSel = null): array
+{
+    $match = findLaneWithPool($b, $laneSel, $poolSel);
+    $poolId = $match['pool']['id'];
+    $laneId = $match['lane']['id'];
+    $kept = [];
+    $ids = [$poolId => true];
+    foreach ($summary['pools'] as $p) {
+        if ($p['id'] !== $poolId) {
+            continue;
+        }
+        $scopes = [];
+        foreach ($p['scopes'] as $scope) {
+            if ($scope['kind'] !== 'process') {
+                continue;
+            }
+            $acts = array_values(array_filter($scope['activities'], fn($a) => ($a['lane_id'] ?? null) === $laneId));
+            if (!$acts) {
+                continue;
+            }
+            $actIds = [];
+            foreach ($acts as $a) {
+                $actIds[$a['id']] = true;
+                $ids[$a['id']] = true;
+            }
+            $flows = array_values(array_filter($scope['transitions'], fn($t) => isset($actIds[$t['from']]) || isset($actIds[$t['to']])));
+            $scope['activities'] = $acts;
+            $scope['transitions'] = $flows;
+            $scopes[] = $scope;
+        }
+        $p['scopes'] = $scopes;
+        $kept[] = $p;
+    }
+    $summary['pools'] = $kept;
+    $summary['message_flows'] = array_values(array_filter($summary['message_flows'], fn($mf) => isset($ids[$mf['from']]) && isset($ids[$mf['to']])));
+    return $summary;
+}
+
 function nodeLabel(array $a): string
 {
     $short = substr($a['id'], 0, 8);
@@ -634,15 +694,17 @@ function nodeLabel(array $a): string
     };
 }
 
-function scopeAscii(array $scope, array $pool, string $indent = '  '): string
+function scopeAscii(array $scope, array $pool, string $indent = '  ', bool $showFlows = true, ?array $labelById = null): string
 {
-    if (!$scope['activities'] && !$scope['transitions']) {
+    if (!$scope['activities'] && (!$showFlows || !$scope['transitions'])) {
         return $indent . "(kosong)\n";
     }
     $out = '';
-    $labelById = [];
-    foreach ($scope['activities'] as $a) {
-        $labelById[$a['id']] = nodeLabel($a);
+    if ($labelById === null) {
+        $labelById = [];
+        foreach ($scope['activities'] as $a) {
+            $labelById[$a['id']] = nodeLabel($a);
+        }
     }
     $groups = [];
     foreach ($scope['activities'] as $a) {
@@ -671,7 +733,7 @@ function scopeAscii(array $scope, array $pool, string $indent = '  '): string
             }
         }
     }
-    if ($scope['transitions']) {
+    if ($showFlows && $scope['transitions']) {
         $out .= $indent . "FLOWS\n";
         foreach ($scope['transitions'] as $t) {
             $from = $labelById[$t['from']] ?? ('{' . substr($t['from'], 0, 8) . '}');
@@ -1151,17 +1213,34 @@ function cmdShow(array $args): int
 {
     [$pos, $opt] = parseArgs($args);
     if (!isset($pos[0])) {
-        throw new RuntimeException('Pemakaian: show <file> [--json]');
+        throw new RuntimeException('Pemakaian: show <file> [--pool="..."] [--no-empty] [--json]');
     }
     $b = loadBpm(resolveFile($pos[0]));
     $s = buildSummary($b);
+    $full = $s;
+    if (isset($opt['pool']) && $opt['pool'] !== true && $opt['pool'] !== '') {
+        $s = filterSummaryByPool($b, $s, (string) $opt['pool']);
+    }
     if (isset($opt['json'])) {
         outJson($s);
         return 0;
     }
+    $noEmpty = isset($opt['no-empty']);
     echo "File: {$s['file']}\n";
     echo "Package: {$s['package']['name']} ({$s['package']['id']})\n";
     foreach ($s['pools'] as $pool) {
+        if ($noEmpty) {
+            $hasAny = false;
+            foreach ($pool['scopes'] as $scope) {
+                if ($scope['activities'] || $scope['transitions']) {
+                    $hasAny = true;
+                    break;
+                }
+            }
+            if (!$hasAny) {
+                continue;
+            }
+        }
         echo "\nPOOL: {$pool['name']} {" . substr($pool['id'], 0, 8) . "}\n";
         if ($pool['lanes']) {
             echo "  LANES:\n";
@@ -1170,6 +1249,9 @@ function cmdShow(array $args): int
             }
         }
         foreach ($pool['scopes'] as $scope) {
+            if ($noEmpty && $scope['kind'] === 'activityset' && !$scope['activities'] && !$scope['transitions']) {
+                continue;
+            }
             $tag = $scope['kind'] === 'process' ? 'PROCESS' : 'SUB-PROCESS';
             echo "  $tag: {$scope['name']} {" . substr($scope['id'], 0, 8) . "}\n";
             if (!$scope['activities'] && !$scope['transitions']) {
@@ -1191,7 +1273,7 @@ function cmdShow(array $args): int
     }
     if ($s['message_flows']) {
         echo "\nMESSAGE FLOWS:\n";
-        $labels = labelMap($s);
+        $labels = labelMap($full);
         foreach ($s['message_flows'] as $mf) {
             echo '  ' . messageFlowLine($mf, $labels) . ' {' . substr($mf['id'], 0, 8) . "}\n";
         }
@@ -1203,28 +1285,53 @@ function cmdAscii(array $args): int
 {
     [$pos, $opt] = parseArgs($args);
     if (!isset($pos[0])) {
-        throw new RuntimeException('Pemakaian: ascii <file>');
+        throw new RuntimeException('Pemakaian: ascii <file> [--pool="..."] [--lane="..."] [--no-flows] [--no-empty]');
     }
     $b = loadBpm(resolveFile($pos[0]));
-    $s = buildSummary($b);
+    $full = buildSummary($b);
+    $labels = labelMap($full);
+    $s = $full;
+    $poolSel = isset($opt['pool']) && $opt['pool'] !== true && $opt['pool'] !== '' ? (string) $opt['pool'] : null;
+    $laneSel = isset($opt['lane']) && $opt['lane'] !== true && $opt['lane'] !== '' ? (string) $opt['lane'] : null;
+    if ($laneSel !== null) {
+        $s = filterSummaryByLane($b, $s, $laneSel, $poolSel);
+    } elseif ($poolSel !== null) {
+        $s = filterSummaryByPool($b, $s, $poolSel);
+    }
+    $showFlows = !isset($opt['no-flows']);
+    $noEmpty = isset($opt['no-empty']);
     $out = "LEGEND: (O) Start Event  ((X)) End Event  [ Task ]  [+ Sub-Process ]  <?> Exclusive Gateway  ──> Sequence Flow  --label-->  - - > Message Flow\n";
     foreach ($s['pools'] as $pool) {
+        if ($noEmpty) {
+            $hasAny = false;
+            foreach ($pool['scopes'] as $scope) {
+                if ($scope['activities'] || ($showFlows && $scope['transitions'])) {
+                    $hasAny = true;
+                    break;
+                }
+            }
+            if (!$hasAny) {
+                continue;
+            }
+        }
         $out .= "\nPOOL: {$pool['name']}\n";
         if ($pool['lanes']) {
             $out .= '  lanes: ' . implode(', ', array_map(fn($l) => $l['name'], $pool['lanes'])) . "\n";
         }
         foreach ($pool['scopes'] as $scope) {
+            if ($noEmpty && $scope['kind'] === 'activityset' && !$scope['activities'] && !$scope['transitions']) {
+                continue;
+            }
             if ($scope['kind'] === 'process') {
-                $out .= scopeAscii($scope, $pool, '  ');
+                $out .= scopeAscii($scope, $pool, '  ', $showFlows, $labels);
             } else {
                 $out .= "\n## Sub-Process: {$scope['name']} {" . substr($scope['id'], 0, 8) . "} (POOL: {$pool['name']})\n";
-                $out .= scopeAscii($scope, $pool, '  ');
+                $out .= scopeAscii($scope, $pool, '  ', $showFlows, $labels);
             }
         }
     }
     if ($s['message_flows']) {
         $out .= "\nMESSAGE FLOWS\n";
-        $labels = labelMap($s);
         foreach ($s['message_flows'] as $mf) {
             $out .= '  ' . messageFlowLine($mf, $labels) . "\n";
         }
@@ -1506,12 +1613,14 @@ function cmdValidate(array $args): int
 {
     [$pos, $opt] = parseArgs($args);
     if (!isset($pos[0])) {
-        throw new RuntimeException('Pemakaian: validate <file> [--json]');
+        throw new RuntimeException('Pemakaian: validate <file> [--summary] [--json]');
     }
     $b = loadBpm(resolveFile($pos[0]));
     $res = validateModel($b);
     if (isset($opt['json'])) {
         outJson($res);
+    } elseif (isset($opt['summary'])) {
+        echo "{$res['errors']} error(s), {$res['warnings']} warning(s), {$res['infos']} info.\n";
     } else {
         echo "Validate: {$res['file']}\n";
         foreach ($res['issues'] as $i) {

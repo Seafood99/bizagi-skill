@@ -92,9 +92,9 @@ Try the bundled synthetic fixture (`examples/sample.bpm`) before using your own 
 | Command | Purpose |
 | --- | --- |
 | `list [--dir=knowledge/bizagi]` | List `.bpm` models with pool/lane/node/flow counts |
-| `show <file>` | Structure, IDs, coordinates, lanes, docs, message flows |
-| `ascii <file>` | ASCII flow view grouped by pool and lane |
-| `validate <file>` | Structural BPMN lint (exit code 1 when errors exist) |
+| `show <file> [--pool=...] [--no-empty]` | Structure, IDs, coordinates, lanes, docs, message flows |
+| `ascii <file> [--pool=...] [--lane=...] [--no-flows] [--no-empty]` | ASCII flow view grouped by pool and lane (filters keep output small) |
+| `validate <file> [--summary]` | Structural BPMN lint (exit code 1 when errors exist; `--summary` = counts only) |
 | `add <file> --type=task\|start\|end\|gateway\|subprocess --name=... --pool=... [--lane=...] [--subprocess=...] [--x= --y=]` | Create a node (sub-process also creates its `ActivitySet`; `--subprocess` adds inside it) |
 | `rename <file> <node> [--name=...] [--description=...] [--documentation=...]` | Rename / edit docs |
 | `delete <file> <node>` | Delete node and its flows (sub-process removes its `ActivitySet`) |
@@ -108,6 +108,8 @@ Try the bundled synthetic fixture (`examples/sample.bpm`) before using your own 
 | `move <file> <node> --x=... --y=...` | Move a node (changes lane by geometry; updates connected connectors) |
 
 Add `--json` for machine-readable output. `<node>` accepts a full GUID, an 8-character GUID prefix, or a unique node name. See [docs/COMMANDS.md](docs/COMMANDS.md) for the full reference and [docs/MODEL-RULES.md](docs/MODEL-RULES.md) for the `.bpm`/XPDL internals and limitations.
+
+For agents, output size can be trimmed with `ascii --pool/--lane/--no-flows/--no-empty`, `show --pool/--no-empty`, and `validate --summary`; `SKILL.md` already steers the agent to use them.
 
 ### Bizagi desktop workflow (important)
 
@@ -153,8 +155,8 @@ Agent Skill untuk **Bizagi Modeler** (`.bpm`): agent bisa membaca, memvalidasi, 
 
 ### Fitur
 
-- **Baca**: `ascii` menampilkan alur ASCII per pool/lane; `show` menampilkan struktur, ID, koordinat, lane, flow, message flow.
-- **Review**: `validate` mengecek masalah struktural BPMN (start/end hilang, node yatim/tak terjangkau, cabang gateway tanpa label, sub-process menggantung, endpoint message flow, node di luar lane). Agent lalu menilai semantik dengan checklist di `SKILL.md`.
+- **Baca**: `ascii` menampilkan alur ASCII per pool/lane (bisa difilter `--pool`, `--lane`, `--no-flows`, `--no-empty`); `show` menampilkan struktur, ID, koordinat, lane, flow, message flow (`--pool`, `--no-empty`).
+- **Review**: `validate` mengecek masalah struktural BPMN (start/end hilang, node yatim/tak terjangkau, cabang gateway tanpa label, sub-process menggantung, endpoint message flow, node di luar lane); `--summary` hanya menampilkan jumlah. Agent lalu menilai semantik dengan checklist di `SKILL.md`.
 - **CRUD**: tambah task/start/end/gateway/sub-process (termasuk di dalam sub-process), rename, delete, connect/disconnect flow, buat/rename/hapus message flow, rename pool/lane, move node (connector flow ikut menyesuaikan). Setiap penyimpanan membuat backup `<file>.bpm.bak` dan memvalidasi XML sebelum menimpa `.bpm`.
 
 ### Kebutuhan

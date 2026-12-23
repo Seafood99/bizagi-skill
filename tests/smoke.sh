@@ -12,6 +12,16 @@ cp "$ROOT/examples/sample.bpm" "$WORK/model.bpm"
 "${CLI[@]}" show "$WORK/model.bpm" --json >/dev/null
 "${CLI[@]}" ascii "$WORK/model.bpm" >/dev/null
 
+# Token-saving filters
+laneout="$("${CLI[@]}" ascii "$WORK/model.bpm" --pool="Company" --lane="Manager" --no-flows --no-empty)"
+echo "$laneout" | grep -q "Send PO to Vendor"
+if echo "$laneout" | grep -q "Create Purchase Request"; then
+  echo "lane filter leaked another lane" >&2
+  exit 1
+fi
+"${CLI[@]}" show "$WORK/model.bpm" --pool="Company" --no-empty --json >/dev/null
+"${CLI[@]}" validate "$WORK/model.bpm" --summary | grep -q "0 error(s)"
+
 baseline="$("${CLI[@]}" validate "$WORK/model.bpm" --json)"
 echo "$baseline" | grep -q '"errors": 0'
 echo "$baseline" | grep -q '"warnings": 0'
